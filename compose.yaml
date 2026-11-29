@@ -4,6 +4,10 @@ services:
     environment:
       PRODUCAO_URL: http://producao:8082
       ENTREGA_URL: http://entrega:8083
+      RABBITMQ_HOST: rabbitmq
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
     volumes:
       - nucleo-dados:/app/data
     healthcheck:

@@ -19,5 +19,8 @@ public class PedidoRepository {
     public Map<String,Object> faturaDoPedido(long id) { return db.queryForMap("SELECT id, status FROM fatura WHERE pedido_id=?", id); }
     public void atualizarStatus(long id, String status) { db.update("UPDATE pedido SET status=? WHERE id=?", status, id); }
     public void atualizarFatura(long id, String status) { db.update("UPDATE fatura SET status=? WHERE id=?", status, id); }
+    /** Nome do comprador para o evento PedidoCriado: a projeção do D6 nao
+     * pode fazer join com usuario na hora da leitura. */
+    public String nomeDoComprador(long compradorId) { return db.queryForObject("SELECT nome FROM usuario WHERE id=?", String.class, compradorId); }
     public Map<String,Object> buscar(long id) { return db.queryForMap("SELECT * FROM pedido WHERE id=?", id); }
 }
