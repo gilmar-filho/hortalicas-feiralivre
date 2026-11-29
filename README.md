@@ -29,6 +29,10 @@ O projeto adota práticas de **CI/CD em monorepo**, garantindo que o código na 
 - **Mensageria:** RabbitMQ com outbox transacional e consumidor idempotente (D4).
 - **CQRS:** read model de pedidos alimentado por cinco eventos, com fita de
   eventos e replay (D6).
+- **Resiliência:** timeout, retry por operação e circuit breaker por serviço,
+  com Resilience4j (D7).
+- **Rastreio:** id de correlação em toda linha de log dos três serviços, que
+  atravessa o outbox dentro do payload do evento (D7).
 
 ## 🏗️ Arquitetura
 
@@ -87,6 +91,54 @@ Os cinco eventos: `PedidoCriado` e `PedidoStatusAlterado` (núcleo),
 `AtendimentoReservado`, `AtendimentoLiberado` e `RetiradaConfirmada`
 (Entrega). Todos passam pelo outbox do serviço que os publica.
 
+### Resiliência e rastreio (D7)
+
+Toda chamada do núcleo para Produção e Entrega tem **timeout** (2 s para
+conectar, 3 s para responder) e passa por um **circuit breaker por
+serviço** — Produção doente não derruba a Entrega.
+
+O **retry é por operação, não por serviço**, e essa é a decisão que vale
+olhar:
+
+| Operação | Retry | Por quê |
+| :--- | :---: | :--- |
+| ler produto, verificar janela | ✅ | leitura; repetir é inofensivo |
+| devolver estoque, liberar vaga | ✅ | compensações idempotentes (ADR-0010) |
+| **reservar estoque** | ❌ | grava linha nova e baixa o lote a cada chamada |
+| **reservar atendimento** | ❌ | índice único parcial recusa a segunda tentativa |
+
+E o breaker **ignora 4xx**: "estoque insuficiente" é um serviço vivo
+dizendo não. Se contasse como falha, uma feira cheia abriria o circuito
+no dia de maior movimento.
+
+```text
+navegador ──X-Correlation-Id──▶ gateway ──▶ nucleo
+                                              │  MDC: correlacao=abc
+                          ┌───────────────────┤
+            cabecalho HTTP│                   │campo no PAYLOAD do evento
+                          ▼                   ▼
+                   producao / entrega     outbox_evento
+                   MDC: correlacao=abc         │
+                                               ▼  (commit; a requisicao acabou)
+                                     rele ──▶ rabbitmq ──▶ consumidor
+                                                      MDC: correlacao=abc
+```
+
+O id de correlação viaja **dentro do payload do evento**, e não num
+cabeçalho de mensagem: entre o POST e a projeção existem um commit, um
+relê agendado e um broker, e ali não há thread nem requisição de onde
+propagar contexto. Ver o
+[ADR-0012](docs/adr/0012-resiliencia-por-operacao-e-rastreio-que-atravessa-o-outbox.md).
+
+```bash
+# o id volta na resposta e aparece em toda linha de log dos tres servicos
+curl -s -i localhost:8080/api/produtos -H 'X-Correlation-Id: teste-manual' | head -20
+docker compose logs nucleo | grep teste-manual
+
+# estado dos circuitos
+docker compose exec nucleo curl -s localhost:8081/actuator/circuitbreakers
+```
+
 📖 **Contratos dos serviços extraídos:**
 [Produção](contracts/producao.yaml) · [Entrega](contracts/entrega.yaml)
 
@@ -99,7 +151,8 @@ Entrega](docs/adr/0003-extracao-de-producao-e-entrega.md) ·
 [0008 — Mensageria com RabbitMQ e outbox](docs/adr/0008-mensageria-rabbitmq-e-outbox.md) ·
 [0009 — Qualidade contínua com SonarCloud](docs/adr/0009-qualidade-continua-com-sonarcloud.md) ·
 [0010 — SAGA orquestrada com compensação](docs/adr/0010-saga-orquestrada-com-compensacao.md) ·
-[0011 — Read model de pedidos alimentado por eventos](docs/adr/0011-read-model-de-pedidos-alimentado-por-eventos.md)
+[0011 — Read model de pedidos alimentado por eventos](docs/adr/0011-read-model-de-pedidos-alimentado-por-eventos.md) ·
+[0012 — Resiliência por operação e rastreio que atravessa o outbox](docs/adr/0012-resiliencia-por-operacao-e-rastreio-que-atravessa-o-outbox.md)
 
 ## ▶️ Como Utilizar
 
