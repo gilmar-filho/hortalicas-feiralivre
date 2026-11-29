@@ -28,6 +28,10 @@ const hojeLocal = () => {
   return `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, "0")}-${String(agora.getDate()).padStart(2, "0")}`;
 };
 
+// Composicao no cliente: continua sendo o caminho das FATURAS (visao do
+// vendedor), que nao tem read model. A assimetria e deliberada -- o D6 pediu
+// UMA projecao, e a tela do comprador era a que fazia duas chamadas a cada 3
+// segundos. Ver docs/adr/0011.
 async function comRetirada(registros, chavePedido) {
   const ids = [...new Set(registros.map((registro) => registro[chavePedido]))];
   if (ids.length === 0) return registros;
@@ -103,10 +107,17 @@ function App() {
     );
     setProducts(await response.json());
   };
+  // D6 (CQRS): a lista de pedidos vem do READ MODEL, numa requisicao so. Antes
+  // eram duas -- a lista no nucleo e a janela de retirada na Entrega -- e o
+  // join acontecia aqui, no navegador (comRetirada). O preco e consistencia
+  // eventual: o pedido aparece quando o evento chega, e o intervalo de 3s
+  // abaixo cobre isso sem a tela precisar saber.
   const loadOrders = async () => {
     if (!currentUser) return;
-    const pedidos = await (await fetch(`${API}/pedidos?compradorId=${currentUser.id}`)).json();
-    setOrders(await comRetirada(pedidos, "id"));
+    const pedidos = await (
+      await fetch(`${API}/consultas/pedidos?compradorId=${currentUser.id}`)
+    ).json();
+    setOrders(pedidos);
   };
   const loadInvoices = async () => {
     if (!currentUser) return;
