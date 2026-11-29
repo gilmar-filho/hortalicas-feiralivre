@@ -15,6 +15,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import br.ufla.feiralivre.consulta.repository.ConsultaRepository;
+import br.ufla.feiralivre.observabilidade.Correlacao;
 
 /**
  * A projeção do D6: o read model dos pedidos, alimentado SÓ por evento.
@@ -62,6 +63,24 @@ public class ProjecaoPedidoService {
             log.error("Projeção: evento ilegível descartado (não há como reprocessá-lo): {}", payload);
             return;
         }
+        // D7: o rastreio atravessa o broker. O id de correlação vem DENTRO do
+        // evento, não num cabeçalho de mensagem, porque entre a requisição que
+        // o originou e esta linha existe um outbox e um relê agendado — e ali
+        // não há mais thread nem requisição de onde propagar contexto. Com o
+        // id restaurado no MDC, toda linha de log daqui para baixo volta a
+        // apontar para o POST que começou tudo.
+        String correlacao = evento.path(Correlacao.CAMPO_NO_EVENTO).asText(null);
+        if (correlacao != null) Correlacao.definir(correlacao);
+        try {
+            registrarEAplicar(payload, evento);
+        } finally {
+            // A thread do consumidor é de um pool e vive muito: sem limpar, o
+            // próximo evento herdaria o id deste e o log mentiria em silêncio.
+            if (correlacao != null) Correlacao.limpar();
+        }
+    }
+
+    private void registrarEAplicar(String payload, JsonNode evento) {
         String eventoId = evento.path("eventoId").asText();
         String tipo = evento.path("tipo").asText();
         if (eventoId.isEmpty() || tipo.isEmpty()) {
@@ -72,6 +91,7 @@ public class ProjecaoPedidoService {
             log.info("Projeção: evento {} já estava na fita; duplicata descartada", eventoId);
             return;
         }
+        log.info("Projeção: evento {} do tipo {} aplicado", eventoId, tipo);
         aplicar(tipo, evento);
     }
 

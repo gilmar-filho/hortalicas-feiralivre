@@ -22,6 +22,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import br.ufla.feiralivre.entrega.repository.EntregaRepository;
+import br.ufla.feiralivre.observabilidade.Correlacao;
 
 @Service
 public class EntregaService {
@@ -170,6 +171,10 @@ public class EntregaService {
         evento.put("eventoId", eventoId);
         evento.put("tipo", tipo);
         evento.put("ocorridoEm", Instant.now().toString());
+        // D7: o id de correlacao viaja DENTRO do evento, porque e a unica forma
+        // de o rastreio sobreviver ao outbox -- quando o rele publicar, a
+        // requisicao que originou isto nao existe mais.
+        evento.put(Correlacao.CAMPO_NO_EVENTO, Correlacao.atual());
         evento.put("dados", dados);
         try { return json.writeValueAsString(evento); }
         catch (JsonProcessingException e) { throw new UncheckedIOException(e); }

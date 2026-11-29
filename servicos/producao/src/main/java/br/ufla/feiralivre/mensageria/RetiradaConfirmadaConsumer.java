@@ -10,6 +10,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import br.ufla.feiralivre.observabilidade.Correlacao;
 import br.ufla.feiralivre.producao.repository.ProducaoRepository;
 
 /**
@@ -38,6 +39,20 @@ public class RetiradaConfirmadaConsumer {
             log.error("Evento ilegível descartado (não há como reprocessá-lo): {}", payload);
             return;
         }
+        // D7: o id de correlacao vem dentro do evento -- ver a nota em
+        // Correlacao. Entre a confirmacao da retirada na Entrega e esta linha
+        // existe um outbox, um rele e um broker; nenhum contexto de thread
+        // sobrevive a essa travessia, e o id no payload sobrevive.
+        String correlacao = evento.path(Correlacao.CAMPO_NO_EVENTO).asText(null);
+        if (correlacao != null) Correlacao.definir(correlacao);
+        try {
+            processar(evento);
+        } finally {
+            if (correlacao != null) Correlacao.limpar();
+        }
+    }
+
+    private void processar(JsonNode evento) {
         String eventoId = evento.path("eventoId").asText();
         String tipo = evento.path("tipo").asText();
         long pedidoId = evento.path("dados").path("pedidoId").asLong();

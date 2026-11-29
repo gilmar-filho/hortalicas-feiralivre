@@ -13,6 +13,8 @@ import org.springframework.stereotype.Repository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import br.ufla.feiralivre.observabilidade.Correlacao;
+
 /**
  * O outbox do núcleo. Mora em módulo próprio, e não dentro do repositório do
  * Pedido, porque o relê precisa dele sem precisar do Pedido — e porque o
@@ -53,11 +55,20 @@ public class OutboxRepository {
         db.update("UPDATE outbox_evento SET tentativas=tentativas+1, ultimo_erro=? WHERE evento_id=?", erro, eventoId);
     }
 
+    /**
+     * O envelope carrega o id de correlacao (D7), e esse campo e o que faz o
+     * rastreio sobreviver ao outbox. Sem ele o rastro termina aqui: a
+     * requisicao responde, a thread volta para o pool, e quando o rele publica
+     * -- segundos depois, em outra thread, sem requisicao nenhuma -- nao existe
+     * mais contexto para propagar. O id dentro do payload e o unico que liga a
+     * linha de log da projecao ao POST que criou o pedido.
+     */
     private String serializar(String eventoId, String tipo, Map<String, Object> dados) {
         Map<String, Object> evento = new LinkedHashMap<>();
         evento.put("eventoId", eventoId);
         evento.put("tipo", tipo);
         evento.put("ocorridoEm", Instant.now().toString());
+        evento.put(Correlacao.CAMPO_NO_EVENTO, Correlacao.atual());
         evento.put("dados", dados);
         try {
             return json.writeValueAsString(evento);
