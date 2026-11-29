@@ -1,17 +1,21 @@
 package br.ufla.feiralivre.entrega.repository;
 
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 @Repository
 public class EntregaRepository {
     private final JdbcTemplate db;
+    private final NamedParameterJdbcTemplate nomeados;
 
-    public EntregaRepository(JdbcTemplate db) { this.db = db; }
+    public EntregaRepository(JdbcTemplate db) {
+        this.db = db;
+        this.nomeados = new NamedParameterJdbcTemplate(db);
+    }
 
     public List<Map<String, Object>> listarLocais(long vendedorId) {
         return db.queryForList("SELECT * FROM local_retirada WHERE usuario_id=? ORDER BY nome", vendedorId);
@@ -85,8 +89,20 @@ public class EntregaRepository {
         db.update("UPDATE outbox_evento SET tentativas=tentativas+1, ultimo_erro=? WHERE evento_id=?", erro, eventoId);
     }
 
+    /**
+     * Parametro NOMEADO de lista em vez de montar "?,?,?": a consulta passa a
+     * ser texto 100% fixo, e o IN variavel deixa de ser o unico SQL do
+     * servico que cresce junto com a entrada.
+     */
     public List<Map<String, Object>> reservasDosPedidos(List<Long> pedidoIds) {
-        String marcadores = String.join(",", Collections.nCopies(pedidoIds.size(), "?"));
-        return db.queryForList("SELECT r.pedido_id pedidoId, r.status, r.data_retirada data, h.hora_inicio horaInicio, h.hora_fim horaFim, l.nome localNome, l.endereco localEndereco FROM reserva_atendimento r JOIN horario_retirada h ON h.id=r.horario_retirada_id JOIN local_retirada l ON l.id=h.local_retirada_id WHERE r.id IN (SELECT MAX(id) FROM reserva_atendimento WHERE pedido_id IN (" + marcadores + ") GROUP BY pedido_id) ORDER BY r.pedido_id", pedidoIds.toArray());
+        return nomeados.queryForList(
+            "SELECT r.pedido_id pedidoId, r.status, r.data_retirada data, h.hora_inicio horaInicio, h.hora_fim horaFim,"
+            + " l.nome localNome, l.endereco localEndereco"
+            + " FROM reserva_atendimento r"
+            + " JOIN horario_retirada h ON h.id=r.horario_retirada_id"
+            + " JOIN local_retirada l ON l.id=h.local_retirada_id"
+            + " WHERE r.id IN (SELECT MAX(id) FROM reserva_atendimento WHERE pedido_id IN (:pedidos) GROUP BY pedido_id)"
+            + " ORDER BY r.pedido_id",
+            Map.of("pedidos", pedidoIds));
     }
 }

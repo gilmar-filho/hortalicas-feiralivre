@@ -1,22 +1,33 @@
 package br.ufla.feiralivre.producao.repository;
 
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 @Repository
 public class ProducaoRepository {
     private final JdbcTemplate db;
+    private final NamedParameterJdbcTemplate nomeados;
 
-    public ProducaoRepository(JdbcTemplate db) { this.db = db; }
+    public ProducaoRepository(JdbcTemplate db) {
+        this.db = db;
+        this.nomeados = new NamedParameterJdbcTemplate(db);
+    }
 
     public List<Map<String, Object>> listar(String busca, Long usuarioId) {
-        String filtroDono = usuarioId == null ? "" : " AND p.usuario_id = " + usuarioId;
+        // O id vai como PARAMETRO, nao concatenado: so o FRAGMENTO da clausula e
+        // dinamico, e ele e texto fixo escolhido aqui. Concatenar valor em SQL
+        // e habito que passa enquanto o valor e um long e vaza no dia em que
+        // alguem troca o tipo por String.
+        String filtroDono = usuarioId == null ? "" : " AND p.usuario_id = ?";
         String sql = "SELECT p.id, p.usuario_id, p.nome, p.categoria, p.descricao, p.foto, p.preco, p.ativo, p.data_cadastro, COALESCE(SUM(CASE WHEN l.data_validade >= date('now') THEN l.quantidade_disponivel ELSE 0 END), 0) estoque, MIN(CASE WHEN l.data_validade >= date('now') AND l.quantidade_disponivel > 0 THEN l.data_validade END) validade, MAX(CASE WHEN l.data_validade >= date('now') AND l.quantidade_disponivel > 0 THEN l.data_validade END) validade_maxima, (SELECT l2.id FROM lote l2 WHERE l2.produto_id=p.id AND l2.data_validade >= date('now') ORDER BY l2.data_validade, l2.id LIMIT 1) lote_id, (SELECT l2.quantidade_disponivel FROM lote l2 WHERE l2.produto_id=p.id AND l2.data_validade >= date('now') ORDER BY l2.data_validade, l2.id LIMIT 1) quantidade_disponivel, (SELECT l2.data_validade FROM lote l2 WHERE l2.produto_id=p.id AND l2.data_validade >= date('now') ORDER BY l2.data_validade, l2.id LIMIT 1) data_validade FROM produto p LEFT JOIN lote l ON l.produto_id = p.id WHERE p.ativo = 1" + filtroDono + " AND lower(p.nome) LIKE lower(?) GROUP BY p.id ORDER BY p.nome";
-        return db.queryForList(sql, "%" + busca + "%");
+        // A ordem importa: o ? do filtroDono aparece ANTES do LIKE no SQL.
+        return usuarioId == null
+            ? db.queryForList(sql, "%" + busca + "%")
+            : db.queryForList(sql, usuarioId, "%" + busca + "%");
     }
 
     public List<Map<String, Object>> produtoAtivo(long id) { return db.queryForList("SELECT * FROM produto WHERE id=? AND ativo=1", id); }
@@ -44,8 +55,17 @@ public class ProducaoRepository {
         }
         return confirmadas;
     }
+    /**
+     * Parametro NOMEADO de lista em vez de montar "?,?,?" por concatenacao: o
+     * IN variavel e o unico lugar do projeto em que o SQL precisava crescer
+     * junto com a entrada, e com o NamedParameterJdbcTemplate ele deixa de
+     * crescer -- a consulta passa a ser texto 100% fixo.
+     */
     public List<Map<String, Object>> reservasDosPedidos(List<Long> pedidoIds) {
-        String marcadores = String.join(",", Collections.nCopies(pedidoIds.size(), "?"));
-        return db.queryForList("SELECT re.pedido_id pedidoId, re.lote_id loteId, re.quantidade, l.origem, l.data_validade dataValidade, re.status FROM reserva_estoque re JOIN lote l ON l.id=re.lote_id WHERE re.pedido_id IN (" + marcadores + ") ORDER BY re.pedido_id, re.id", pedidoIds.toArray());
+        return nomeados.queryForList(
+            "SELECT re.pedido_id pedidoId, re.lote_id loteId, re.quantidade, l.origem, l.data_validade dataValidade, re.status"
+            + " FROM reserva_estoque re JOIN lote l ON l.id=re.lote_id"
+            + " WHERE re.pedido_id IN (:pedidos) ORDER BY re.pedido_id, re.id",
+            Map.of("pedidos", pedidoIds));
     }
 }
