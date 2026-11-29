@@ -204,6 +204,8 @@ paths:
           $ref: '#/components/responses/Erro'
         '409':
           $ref: '#/components/responses/Erro'
+        '500':
+          $ref: '#/components/responses/Erro'
   /interno/atendimentos:
     post:
       operationId: reservarAtendimento
@@ -222,6 +224,8 @@ paths:
           $ref: '#/components/responses/Erro'
         '409':
           $ref: '#/components/responses/Erro'
+        '500':
+          $ref: '#/components/responses/Erro'
   /interno/atendimentos/{pedidoId}:
     delete:
       operationId: liberarAtendimento
@@ -236,6 +240,8 @@ paths:
       responses:
         '204':
           description: Reserva liberada, ou nada a liberar.
+        '500':
+          $ref: '#/components/responses/Erro'
 components:
   parameters:
     VendedorObrigatorio:

@@ -168,6 +168,8 @@ paths:
                 $ref: '#/components/schemas/ProdutoResumo'
         '404':
           $ref: '#/components/responses/Erro'
+        '500':
+          $ref: '#/components/responses/Erro'
   /interno/reservas-estoque:
     post:
       operationId: reservarEstoque
@@ -189,6 +191,8 @@ paths:
           $ref: '#/components/responses/Erro'
         '409':
           $ref: '#/components/responses/Erro'
+        '500':
+          $ref: '#/components/responses/Erro'
   /interno/reservas-estoque/{pedidoId}:
     delete:
       operationId: devolverEstoque
@@ -203,6 +207,8 @@ paths:
       responses:
         '204':
           description: Reservas devolvidas, ou nada a devolver.
+        '500':
+          $ref: '#/components/responses/Erro'
 components:
   parameters:
     ProdutoId:
