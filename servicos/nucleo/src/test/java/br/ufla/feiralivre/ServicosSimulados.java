@@ -137,6 +137,30 @@ public abstract class ServicosSimulados {
         devolucoesAceitas();
     }
 
+    /** D7: o servico doente. 500 e o que o breaker conta e o retry repete. */
+    protected void produtoComFalhaDoServico(long produtoId) {
+        PRODUCAO.stubFor(get(urlEqualTo("/interno/produtos/" + produtoId)).willReturn(erro(500, "Falha interna simulada")));
+    }
+
+    protected void reservaDeEstoqueComFalhaDoServico() {
+        PRODUCAO.stubFor(post(urlEqualTo("/interno/reservas-estoque")).willReturn(erro(500, "Falha interna simulada")));
+    }
+
+    protected void devolucaoComFalhaDoServico() {
+        PRODUCAO.stubFor(delete(urlPathMatching("/interno/reservas-estoque/[0-9]+")).willReturn(erro(500, "Falha interna simulada")));
+    }
+
+    protected void atendimentoComFalhaDoServico() {
+        ENTREGA.stubFor(post(urlEqualTo("/interno/atendimentos")).willReturn(erro(500, "Falha interna simulada")));
+    }
+
+    /** D7: o servico que aceita a conexao e nao responde no prazo. */
+    protected void produtoLento(long produtoId, long vendedorId, int atrasoMs) {
+        PRODUCAO.stubFor(get(urlEqualTo("/interno/produtos/" + produtoId)).willReturn(okJson(json(Map.of(
+            "id", produtoId, "vendedorId", vendedorId, "nome", "Produto lento", "preco", 1.0)))
+            .withFixedDelay(atrasoMs)));
+    }
+
     private static ResponseDefinitionBuilder erro(int status, String mensagem) {
         return aResponse().withStatus(status).withHeader("Content-Type", "application/json").withBody(json(Map.of(
             "timestamp", "2026-01-01T00:00:00.000+00:00", "status", status,

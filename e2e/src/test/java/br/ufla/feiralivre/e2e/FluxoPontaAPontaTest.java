@@ -229,6 +229,28 @@ public class FluxoPontaAPontaTest {
         assertEquals("CANCELADO", projetado(c.comprador(), pedido).get("fatura_status").asText());
     }
 
+    /**
+     * O D7 pela única coisa que só o ponta a ponta prova: que o id de
+     * correlação atravessa o GATEWAY. Proxy reverso é o lugar clássico onde
+     * cabeçalho personalizado morre em silêncio — e aí o rastro inteiro, que
+     * funciona perfeitamente nos testes de cada serviço, não existe em
+     * produção.
+     */
+    @Test
+    @Order(10)
+    public void oIdDeCorrelacaoAtravessaOGatewayEVoltaNaResposta() throws Exception {
+        String id = "e2e-rastro-" + System.nanoTime();
+
+        HttpRequest requisicao = HttpRequest.newBuilder(URI.create(base + "/api/produtos"))
+            .header("X-Correlation-Id", id)
+            .GET().build();
+        HttpResponse<String> resposta = HTTP.send(requisicao, HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(200, resposta.statusCode());
+        assertEquals(id, resposta.headers().firstValue("X-Correlation-Id").orElse(null),
+            "o gateway nao pode comer o cabecalho de correlacao");
+    }
+
     @Test
     @Order(99)
     public void servicoParadoDerrubaSoAsPropriasRotas() throws Exception {
