@@ -18,6 +18,9 @@ import br.ufla.feiralivre.entrega.repository.EntregaRepository;
  * entrega, nunca derruba a operação que gerou o evento — e, se a marcação
  * falhar depois do envio, o evento é publicado de novo e o consumidor
  * descarta a duplicata.
+ *
+ * <p>A chave de roteamento vem do TIPO gravado na linha, não de uma constante
+ * fixa: desde o D6 este outbox carrega dois tipos de evento.
  */
 @Component
 public class OutboxRelay {
@@ -42,7 +45,8 @@ public class OutboxRelay {
         for (Map<String, Object> evento : pendentes) {
             String eventoId = String.valueOf(evento.get("evento_id"));
             try {
-                rabbit.convertAndSend(MensageriaConfig.EXCHANGE, MensageriaConfig.ROTEAMENTO_RETIRADA_CONFIRMADA, String.valueOf(evento.get("payload")));
+                String roteamento = MensageriaConfig.roteamento(String.valueOf(evento.get("tipo")));
+                rabbit.convertAndSend(MensageriaConfig.EXCHANGE, roteamento, String.valueOf(evento.get("payload")));
                 repository.marcarPublicado(eventoId);
             } catch (RuntimeException e) {
                 repository.registrarErroPublicacao(eventoId, truncar(e));

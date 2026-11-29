@@ -134,9 +134,16 @@ public class RetiradaConfirmadaIntegrationTest {
         return db.queryForObject("SELECT status FROM reserva_atendimento WHERE pedido_id=?", String.class, pedido);
     }
 
+    /**
+     * Filtra pelo TIPO, e não só pelo agregado: desde o D6 a reserva do
+     * atendimento também grava um evento no mesmo outbox e com o mesmo
+     * agregado_id. Contar "eventos do pedido" passaria a contar o do vizinho,
+     * e este arquivo fala de um evento só — o RetiradaConfirmada.
+     */
     private List<Map<String, Object>> eventosDo(long pedido) {
         return db.queryForList(
-            "SELECT evento_id, tipo, status, payload FROM outbox_evento WHERE agregado_id=? ORDER BY id", pedido);
+            "SELECT evento_id, tipo, status, payload FROM outbox_evento WHERE agregado_id=? AND tipo=? ORDER BY id",
+            pedido, EntregaService.EVENTO_RETIRADA_CONFIRMADA);
     }
 
     private Map<String, Object> unicoEventoDo(long pedido) {

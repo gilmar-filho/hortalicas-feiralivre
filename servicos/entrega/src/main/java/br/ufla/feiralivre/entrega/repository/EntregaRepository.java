@@ -55,8 +55,10 @@ public class EntregaRepository {
         db.update("INSERT INTO reserva_atendimento (pedido_id,comprador_id,horario_retirada_id,data_retirada,status) VALUES (?,?,?,?,'ATIVA')", pedidoId, compradorId, horarioId, data);
     }
 
-    public void liberar(long pedidoId) {
-        db.update("UPDATE reserva_atendimento SET status='LIBERADA' WHERE pedido_id=? AND status='ATIVA'", pedidoId);
+    /** Devolve quantas reservas mudaram: liberar de novo devolve 0, e e isso
+     * que impede o segundo evento de AtendimentoLiberado. */
+    public int liberar(long pedidoId) {
+        return db.update("UPDATE reserva_atendimento SET status='LIBERADA' WHERE pedido_id=? AND status='ATIVA'", pedidoId);
     }
 
     public List<Map<String, Object>> ultimaReserva(long pedidoId) {
@@ -72,7 +74,7 @@ public class EntregaRepository {
     }
 
     public List<Map<String, Object>> outboxPendente(int limite) {
-        return db.queryForList("SELECT evento_id, payload FROM outbox_evento WHERE status='PENDENTE' ORDER BY id LIMIT ?", limite);
+        return db.queryForList("SELECT evento_id, tipo, payload FROM outbox_evento WHERE status='PENDENTE' ORDER BY id LIMIT ?", limite);
     }
 
     public void marcarPublicado(String eventoId) {

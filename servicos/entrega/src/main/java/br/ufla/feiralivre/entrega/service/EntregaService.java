@@ -26,6 +26,8 @@ import br.ufla.feiralivre.entrega.repository.EntregaRepository;
 @Service
 public class EntregaService {
     public static final String EVENTO_RETIRADA_CONFIRMADA = "RetiradaConfirmada";
+    public static final String EVENTO_ATENDIMENTO_RESERVADO = "AtendimentoReservado";
+    public static final String EVENTO_ATENDIMENTO_LIBERADO = "AtendimentoLiberado";
     public static final ZoneId FUSO = ZoneId.of("America/Sao_Paulo");
     public static final int HORIZONTE_DIAS = 28;
     private final EntregaRepository repository;
@@ -64,7 +66,12 @@ public class EntregaService {
         return repository.horario(horarioId).get(0);
     }
 
-    public void verificar(long compradorId, long vendedorId, long horarioId, String dataRetirada) {
+    /**
+     * Devolve a janela conferida para quem precisa dos dados dela na mesma
+     * transação (a reserva, que publica o evento da projeção). Quem só quer
+     * a conferência ignora o retorno.
+     */
+    public Map<String, Object> verificar(long compradorId, long vendedorId, long horarioId, String dataRetirada) {
         Map<String, Object> horario = repository.horario(horarioId).stream()
             .filter(h -> ((Number) h.get("usuario_id")).longValue() == vendedorId)
             .findFirst()
@@ -76,15 +83,58 @@ public class EntregaService {
         if (data.isAfter(hoje.plusDays(HORIZONTE_DIAS - 1))) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Data fora do período de agendamento");
         if (!repository.compradorJaReservado(horarioId, dataRetirada, compradorId) && repository.ocupacao(horarioId, dataRetirada) >= numero(horario, "capacidade_atendimento"))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Janela de retirada cheia");
+        return horario;
     }
 
+    /**
+     * Reservar grava a reserva e o evento AtendimentoReservado no outbox na
+     * MESMA transação. É esse evento que leva local, janela e data para a
+     * projeção do núcleo (D6) — sem ele, a tela de pedidos continuaria
+     * precisando de uma segunda chamada HTTP a este serviço só para montar a
+     * linha. SAGA compensada: o pedido nunca nasce, então a projeção fica com
+     * uma linha parcial que a consulta não mostra.
+     */
     @Transactional
     public void reservarAtendimento(long pedidoId, long compradorId, long vendedorId, long horarioId, String dataRetirada) {
-        verificar(compradorId, vendedorId, horarioId, dataRetirada);
+        Map<String, Object> horario = verificar(compradorId, vendedorId, horarioId, dataRetirada);
         repository.reservar(pedidoId, compradorId, horarioId, dataRetirada);
+        String eventoId = UUID.randomUUID().toString();
+        repository.inserirOutbox(eventoId, EVENTO_ATENDIMENTO_RESERVADO, pedidoId,
+            eventoDeAtendimento(eventoId, pedidoId, compradorId, horario, dataRetirada));
     }
 
-    public void liberarAtendimento(long pedidoId) { repository.liberar(pedidoId); }
+    private String eventoDeAtendimento(String eventoId, long pedidoId, long compradorId, Map<String, Object> horario, String dataRetirada) {
+        Map<String, Object> dados = new LinkedHashMap<>();
+        dados.put("pedidoId", pedidoId);
+        dados.put("compradorId", compradorId);
+        dados.put("status", "ATIVA");
+        dados.put("data", dataRetirada);
+        dados.put("horaInicio", horario.get("hora_inicio"));
+        dados.put("horaFim", horario.get("hora_fim"));
+        dados.put("localNome", horario.get("local_nome"));
+        dados.put("localEndereco", horario.get("local_endereco"));
+        return serializar(eventoId, EVENTO_ATENDIMENTO_RESERVADO, dados);
+    }
+
+    /**
+     * Liberar publica AtendimentoLiberado, e isso não é simetria decorativa: a
+     * tela tem um estado "vaga liberada" que ela desenha a partir do status da
+     * retirada. Sem este evento, a projeção continuaria dizendo ATIVA depois
+     * de um cancelamento — a leitura mostrando uma vaga que a escrita já
+     * devolveu. Liberar de novo não publica um segundo evento, porque a
+     * segunda chamada não muda nenhuma linha (a compensação da SAGA é
+     * idempotente e pode repetir).
+     */
+    @Transactional
+    public void liberarAtendimento(long pedidoId) {
+        if (repository.liberar(pedidoId) == 0) return;
+        String eventoId = UUID.randomUUID().toString();
+        Map<String, Object> dados = new LinkedHashMap<>();
+        dados.put("pedidoId", pedidoId);
+        dados.put("status", "LIBERADA");
+        repository.inserirOutbox(eventoId, EVENTO_ATENDIMENTO_LIBERADO, pedidoId,
+            serializar(eventoId, EVENTO_ATENDIMENTO_LIBERADO, dados));
+    }
 
     /**
      * Confirmar a retirada muda a reserva e grava o evento RetiradaConfirmada
@@ -112,9 +162,13 @@ public class EntregaService {
         dados.put("compradorId", reserva.get("comprador_id"));
         dados.put("horarioRetiradaId", reserva.get("horario_retirada_id"));
         dados.put("dataRetirada", reserva.get("data_retirada"));
+        return serializar(eventoId, EVENTO_RETIRADA_CONFIRMADA, dados);
+    }
+
+    private String serializar(String eventoId, String tipo, Map<String, Object> dados) {
         Map<String, Object> evento = new LinkedHashMap<>();
         evento.put("eventoId", eventoId);
-        evento.put("tipo", EVENTO_RETIRADA_CONFIRMADA);
+        evento.put("tipo", tipo);
         evento.put("ocorridoEm", Instant.now().toString());
         evento.put("dados", dados);
         try { return json.writeValueAsString(evento); }
