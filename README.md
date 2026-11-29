@@ -27,6 +27,8 @@ O projeto adota práticas de **CI/CD em monorepo**, garantindo que o código na 
 - **Banco de dados:** um arquivo SQLite por serviço (*Database per Service*).
 - **Contratos:** OpenAPI 3.0.3 contract-first em [`contracts/`](contracts/), testados nos dois lados.
 - **Mensageria:** RabbitMQ com outbox transacional e consumidor idempotente (D4).
+- **CQRS:** read model de pedidos alimentado por cinco eventos, com fita de
+  eventos e replay (D6).
 
 ## 🏗️ Arquitetura
 
@@ -58,6 +60,33 @@ A confirmação da retirada grava o evento no outbox na mesma transação
 da reserva e o RabbitMQ entrega a Produção, que baixa o estoque de
 forma idempotente — o caminho `outbox → broker → consumidor` é o D4.
 
+### Leitura separada da escrita (D6)
+
+```text
+ESCRITA (forte)                      LEITURA (eventual)
+POST /api/pedidos                    GET /api/consultas/pedidos
+      │                                        ▲
+      │ pedido + item + fatura                 │ 1 consulta, 0 chamadas remotas
+      │ + evento, no MESMO commit              │
+      ▼                                        │
+  outbox do nucleo ──┐              ┌── pedido_consulta (projecao)
+                     │              │          ▲
+  outbox da Entrega ─┼─▶ rabbitmq ──┤          │ aplica cada evento
+  (atendimento,      │   5 chaves   └─▶ evento_recebido (a fita)
+   retirada)         │                         │
+                     └─── POST /interno/projecoes/pedidos/replay
+                          apaga a projecao e reaplica a fita inteira
+```
+
+A tela "Meus pedidos" fazia **duas** requisições (núcleo + Entrega) e
+juntava as duas por `pedidoId` no navegador, a cada três segundos.
+Agora faz **uma**, na projeção. O preço é consistência eventual, e
+está medido no [ADR-0011](docs/adr/0011-read-model-de-pedidos-alimentado-por-eventos.md).
+
+Os cinco eventos: `PedidoCriado` e `PedidoStatusAlterado` (núcleo),
+`AtendimentoReservado`, `AtendimentoLiberado` e `RetiradaConfirmada`
+(Entrega). Todos passam pelo outbox do serviço que os publica.
+
 📖 **Contratos dos serviços extraídos:**
 [Produção](contracts/producao.yaml) · [Entrega](contracts/entrega.yaml)
 
@@ -68,7 +97,9 @@ Entrega](docs/adr/0003-extracao-de-producao-e-entrega.md) ·
 [0006 — Compose e nginx como API Gateway](docs/adr/0006-compose-e-nginx-como-api-gateway.md) ·
 [0007 — Testes depois da extração](docs/adr/0007-testes-depois-da-extracao.md) ·
 [0008 — Mensageria com RabbitMQ e outbox](docs/adr/0008-mensageria-rabbitmq-e-outbox.md) ·
-[0009 — Qualidade contínua com SonarCloud](docs/adr/0009-qualidade-continua-com-sonarcloud.md)
+[0009 — Qualidade contínua com SonarCloud](docs/adr/0009-qualidade-continua-com-sonarcloud.md) ·
+[0010 — SAGA orquestrada com compensação](docs/adr/0010-saga-orquestrada-com-compensacao.md) ·
+[0011 — Read model de pedidos alimentado por eventos](docs/adr/0011-read-model-de-pedidos-alimentado-por-eventos.md)
 
 ## ▶️ Como Utilizar
 
