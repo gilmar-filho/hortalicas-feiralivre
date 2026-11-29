@@ -1,2 +1,9 @@
-INSERT OR IGNORE INTO local_retirada (id, usuario_id, nome, endereco) VALUES (1, 1, 'Feira Central', 'Praça da Matriz, 100 - Centro');
-INSERT OR IGNORE INTO horario_retirada (id, local_retirada_id, dia_semana, hora_inicio, hora_fim, capacidade_atendimento) VALUES (1, 1, 6, '08:00', '12:00', 3);
+-- Este servico nao tem seed obrigatorio. O arquivo existe porque
+-- SEED_LOCATIONS o aponta em producao, e um caminho inexistente em
+-- spring.sql.init.data-locations derruba a subida.
+--
+-- O PRAGMA nao e enfeite: um script com SO comentarios e tratado como VAZIO
+-- pelo Spring, que levanta "'script' must not be null or empty" e o servico
+-- nao sobe. Precisa haver pelo menos um comando, e este e inofensivo e
+-- idempotente (no SQLite o pragma vale por conexao).
+PRAGMA foreign_keys = ON;

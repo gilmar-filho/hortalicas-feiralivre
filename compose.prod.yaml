@@ -1,0 +1,119 @@
+# Compose de PRODUCAO. A diferenca do compose.yaml nao e cosmetica:
+#
+#   compose.yaml       CONSTROI as imagens aqui, semeia dados de demonstracao,
+#                      publica a porta do RabbitMQ para o painel.
+#   compose.prod.yaml  BAIXA imagens ja construidas e versionadas do ghcr.io,
+#                      carrega so o seed obrigatorio, nao publica nada alem do
+#                      gateway.
+#
+# Subir:
+#   cp .env.example .env     # e editar
+#   docker compose -f compose.prod.yaml --env-file .env up -d --wait
+#
+# Nenhum valor sensivel mora neste arquivo: tudo que varia por ambiente vem do
+# .env, que esta no .gitignore.
+
+services:
+  nucleo:
+    image: ${REGISTRO:-ghcr.io/gilmar-filho/hortalicas-feiralivre}/nucleo:${VERSAO:-latest}
+    restart: unless-stopped
+    environment:
+      PRODUCAO_URL: http://producao:8082
+      ENTREGA_URL: http://entrega:8083
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USUARIO: ${RABBITMQ_USUARIO:?defina RABBITMQ_USUARIO no .env}
+      RABBITMQ_SENHA: ${RABBITMQ_SENHA:?defina RABBITMQ_SENHA no .env}
+      # Só o seed obrigatório: sem o usuário de demonstração, que nasceria com
+      # a senha padrão do schema.
+      SEED_LOCATIONS: classpath:data.sql
+      FLAG_LEITURA_PELA_PROJECAO: ${FLAG_LEITURA_PELA_PROJECAO:-true}
+      REMOTO_TIMEOUT_CONEXAO_MS: ${REMOTO_TIMEOUT_CONEXAO_MS:-2000}
+      REMOTO_TIMEOUT_LEITURA_MS: ${REMOTO_TIMEOUT_LEITURA_MS:-3000}
+      BREAKER_ESPERA: ${BREAKER_ESPERA:-10s}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - nucleo-dados:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+
+  producao:
+    image: ${REGISTRO:-ghcr.io/gilmar-filho/hortalicas-feiralivre}/producao:${VERSAO:-latest}
+    restart: unless-stopped
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USUARIO: ${RABBITMQ_USUARIO:?defina RABBITMQ_USUARIO no .env}
+      RABBITMQ_SENHA: ${RABBITMQ_SENHA:?defina RABBITMQ_SENHA no .env}
+      SEED_LOCATIONS: classpath:data.sql
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - producao-dados:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8082/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+
+  entrega:
+    image: ${REGISTRO:-ghcr.io/gilmar-filho/hortalicas-feiralivre}/entrega:${VERSAO:-latest}
+    restart: unless-stopped
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USUARIO: ${RABBITMQ_USUARIO:?defina RABBITMQ_USUARIO no .env}
+      RABBITMQ_SENHA: ${RABBITMQ_SENHA:?defina RABBITMQ_SENHA no .env}
+      SEED_LOCATIONS: classpath:data.sql
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - entrega-dados:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8083/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+
+  gateway:
+    image: ${REGISTRO:-ghcr.io/gilmar-filho/hortalicas-feiralivre}/gateway:${VERSAO:-latest}
+    restart: unless-stopped
+    ports:
+      - "${PORTA_PUBLICA:-8080}:80"
+    depends_on:
+      nucleo:
+        condition: service_healthy
+      producao:
+        condition: service_healthy
+      entrega:
+        condition: service_healthy
+
+  rabbitmq:
+    # Sem o -management: o painel nao vai para producao, e a porta 15672 nao e
+    # publicada. Quem precisar dele sobe o compose.yaml de desenvolvimento.
+    image: rabbitmq:4
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USUARIO:?defina RABBITMQ_USUARIO no .env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_SENHA:?defina RABBITMQ_SENHA no .env}
+    volumes:
+      - rabbitmq-dados:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+volumes:
+  nucleo-dados:
+  producao-dados:
+  entrega-dados:
+  rabbitmq-dados:

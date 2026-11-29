@@ -1,0 +1,81 @@
+name: Release
+
+# Publica as tres imagens no GitHub Container Registry (ghcr.io), que e
+# gratuito para repositorio publico e nao pede cartao de credito -- o requisito
+# do D8.
+#
+# Dispara na main (toda vez que um PR entra) e em tag v*. Tambem pode ser
+# disparado a mao, que e como se faz uma imagem de apresentacao sem esperar
+# merge.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+# O GITHUB_TOKEN do proprio workflow autentica no ghcr.io. Nenhum segredo
+# precisa ser criado, e nenhum segredo e versionado.
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  imagens:
+    name: Imagem (${{ matrix.servico }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - servico: nucleo
+            contexto: ./servicos/nucleo
+            dockerfile: ./servicos/nucleo/Dockerfile
+          - servico: producao
+            contexto: ./servicos/producao
+            dockerfile: ./servicos/producao/Dockerfile
+          - servico: entrega
+            contexto: ./servicos/entrega
+            dockerfile: ./servicos/entrega/Dockerfile
+          # O gateway constroi o bundle do React, entao o contexto dele e a
+          # raiz do repositorio -- igual ao compose.yaml.
+          - servico: gateway
+            contexto: .
+            dockerfile: ./gateway/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Login no ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Calcula as tags
+        id: tags
+        run: |
+          set -e
+          # O nome do repositorio vem em maiusculas as vezes; ghcr.io exige
+          # minusculas e falha com uma mensagem que nao explica isso.
+          repo=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          imagem="ghcr.io/$repo/${{ matrix.servico }}"
+          {
+            echo "imagem=$imagem"
+            echo "sha=$imagem:${{ github.sha }}"
+            echo "movel=$imagem:latest"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Constroi e publica
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.servico == 'gateway' && '.' || matrix.contexto }}
+          file: ${{ matrix.dockerfile }}
+          push: true
+          # Duas tags de proposito: a do SHA e imutavel e e a que
+          # compose.prod.yaml deveria fixar para um deploy reprodutivel de
+          # verdade; latest existe para a conveniencia de quem so quer subir.
+          tags: |
+            ${{ steps.tags.outputs.sha }}
+            ${{ steps.tags.outputs.movel }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

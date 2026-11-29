@@ -22,6 +22,39 @@ jobs:
           done
           echo "Todos os arquivos obrigatórios estão presentes."
 
+      # D8: "Nenhum segredo versionado -- nunca" esta na rubrica da disciplina,
+      # e a unica forma de isso valer e um portao que falha. O .env mora no
+      # .gitignore; o .env.example e o contrato e nao pode ter valor nenhum.
+      - name: Nenhum segredo versionado
+        run: |
+          set -e
+          if git ls-files | grep -E '(^|/)\.env$|(^|/)\.env\.(local|prod|production)$'; then
+            echo "Um arquivo .env foi versionado. Remova-o e confira o .gitignore."
+            exit 1
+          fi
+          if [ -f .env.example ] && grep -nE '^[A-Z_]+=.+' .env.example; then
+            echo ".env.example precisa listar as chaves SEM valor: ele e contrato, nao configuracao."
+            exit 1
+          fi
+          if git ls-files -z | xargs -0 grep -nE 'AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{36}'; then
+            echo "Padrao de credencial encontrado em arquivo versionado."
+            exit 1
+          fi
+          echo "Nenhum segredo versionado."
+
+      - name: O compose de producao e valido e nao constroi imagem
+        run: |
+          set -e
+          # --env-file com o exemplo, e as duas obrigatorias preenchidas: o
+          # objetivo e validar a SINTAXE e as referencias, nao subir nada.
+          RABBITMQ_USUARIO=ci RABBITMQ_SENHA=ci docker compose -f compose.prod.yaml config > /tmp/prod.yaml
+          if grep -qE '^\s+build:' /tmp/prod.yaml; then
+            echo "compose.prod.yaml nao pode CONSTRUIR imagem: producao sobe o que o Release publicou."
+            exit 1
+          fi
+          grep -c 'image: ghcr.io' /tmp/prod.yaml
+          echo "compose.prod.yaml valido: quatro imagens do registro, zero builds."
+
   test:
     name: Testes (${{ matrix.servico }})
     runs-on: ubuntu-latest

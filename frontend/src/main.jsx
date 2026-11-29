@@ -29,9 +29,10 @@ const hojeLocal = () => {
 };
 
 // Composicao no cliente: continua sendo o caminho das FATURAS (visao do
-// vendedor), que nao tem read model. A assimetria e deliberada -- o D6 pediu
-// UMA projecao, e a tela do comprador era a que fazia duas chamadas a cada 3
-// segundos. Ver docs/adr/0011.
+// vendedor), que nao tem read model, E o caminho de volta da tela de pedidos
+// quando a flag leituraPelaProjecao esta desligada (D8). A assimetria e
+// deliberada -- o D6 pediu UMA projecao, e a tela do comprador era a que fazia
+// duas chamadas a cada 3 segundos. Ver docs/adr/0011 e 0013.
 async function comRetirada(registros, chavePedido) {
   const ids = [...new Set(registros.map((registro) => registro[chavePedido]))];
   if (ids.length === 0) return registros;
@@ -69,6 +70,7 @@ function App() {
   );
   const [products, setProducts] = useState([]);
   const [orders, setOrders] = useState([]);
+  const [flags, setFlags] = useState(null);
   const [invoices, setInvoices] = useState([]);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(null);
@@ -112,12 +114,25 @@ function App() {
   // join acontecia aqui, no navegador (comRetirada). O preco e consistencia
   // eventual: o pedido aparece quando o evento chega, e o intervalo de 3s
   // abaixo cobre isso sem a tela precisar saber.
+  //
+  // D8: a flag leituraPelaProjecao vem do SERVIDOR e e a chave de emergencia
+  // disso. Em false, a tela volta a compor no navegador -- o caminho que
+  // funcionava antes do D6 e que nao depende do broker. Enquanto a flag nao
+  // chegou (flags === null) a tela usa o caminho antigo, que funciona nos dois
+  // mundos: melhor comecar pelo que sempre funciona do que piscar vazio.
   const loadOrders = async () => {
     if (!currentUser) return;
+    if (flags?.leituraPelaProjecao) {
+      const pedidos = await (
+        await fetch(`${API}/consultas/pedidos?compradorId=${currentUser.id}`)
+      ).json();
+      setOrders(pedidos);
+      return;
+    }
     const pedidos = await (
-      await fetch(`${API}/consultas/pedidos?compradorId=${currentUser.id}`)
+      await fetch(`${API}/pedidos?compradorId=${currentUser.id}`)
     ).json();
-    setOrders(pedidos);
+    setOrders(await comRetirada(pedidos, "id"));
   };
   const loadInvoices = async () => {
     if (!currentUser) return;
@@ -126,15 +141,23 @@ function App() {
     ).json();
     setInvoices(await comRetirada(await comLotes(faturas), "pedido_id"));
   };
+  // As flags do servidor, uma vez por carga da pagina. Falha de rede aqui nao
+  // pode deixar a tela sem pedidos: sem flags a tela cai no caminho antigo.
+  useEffect(() => {
+    fetch(`${API}/configuracao`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then(setFlags)
+      .catch(() => setFlags(null));
+  }, []);
   useEffect(() => {
     if (currentUser) loadProducts();
     loadOrders();
     loadInvoices();
-  }, [currentUser, mode]);
+  }, [currentUser, mode, flags]);
   useEffect(() => {
     const timer = setInterval(loadOrders, 3000);
     return () => clearInterval(timer);
-  }, [currentUser]);
+  }, [currentUser, flags]);
   useEffect(() => {
     const timer = setTimeout(() => loadProducts(query), 250);
     return () => clearTimeout(timer);
