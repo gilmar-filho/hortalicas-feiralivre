@@ -166,6 +166,69 @@ public class FluxoPontaAPontaTest {
         assertEquals(27, estoque(c, c.produto()), "O produto retirado não volta para o disponível");
     }
 
+    /**
+     * O D6 com o broker de verdade no meio. É o único teste que prova o
+     * caminho inteiro: duas transações, em dois serviços e dois bancos,
+     * gravam evento no próprio outbox; dois relês publicam; uma fila entrega;
+     * e a projeção do núcleo responde numa consulta só o que antes exigia uma
+     * requisição ao núcleo e outra à Entrega.
+     *
+     * <p>A janela de retirada é a asserção que importa: ela NÃO existe em
+     * nenhuma tabela do núcleo. Se aparecer aqui, chegou por evento.
+     */
+    @Test
+    @Order(8)
+    public void aProjecaoDePedidosEhMontadaPelosEventosDosDoisServicos() throws Exception {
+        Cenario c = cenario(20);
+        long pedido = pedir(c, c.produto(), 2, c.comprador()).corpo().get("id").asLong();
+
+        aguardar(30, () -> projetado(c.comprador(), pedido) != null,
+            "o PedidoCriado sair do outbox do núcleo e voltar pela fila da projeção");
+        aguardar(30, () -> {
+            JsonNode linha = projetado(c.comprador(), pedido);
+            return linha != null && linha.get("retirada").isObject();
+        }, "o AtendimentoReservado chegar da Entrega e completar a linha");
+
+        JsonNode linha = projetado(c.comprador(), pedido);
+        assertEquals("comprador", linha.get("comprador_nome").asText());
+        assertEquals("PENDENTE", linha.get("status").asText());
+        assertEquals("PENDENTE", linha.get("fatura_status").asText());
+        assertEquals(9.0, linha.get("valor_total").asDouble(), 0.001);
+        assertTrue(linha.get("produtos").asText().startsWith("Produto e2e"),
+            "o nome do produto é da Produção e chegou no payload do evento");
+        assertEquals("Ponto e2e", linha.get("retirada").get("localNome").asText(),
+            "o local da retirada só existe no banco da Entrega: aqui ele chegou por evento");
+        assertEquals("ATIVA", linha.get("retirada").get("status").asText());
+        assertEquals(c.data().toString(), linha.get("retirada").get("data").asText());
+
+        enviar("POST", "/api/retiradas/reservas/" + pedido + "/confirmacao", null);
+
+        aguardar(30, () -> "RETIRADA".equals(projetado(c.comprador(), pedido).get("retirada").get("status").asText()),
+            "o RetiradaConfirmada atualizar o status da retirada na projeção");
+    }
+
+    /**
+     * Cancelar muda o pedido no núcleo e libera a vaga na Entrega — duas
+     * escritas, em dois serviços. A projeção precisa refletir as duas, e é
+     * aqui que o AtendimentoLiberado prova que serve para algo: sem ele a
+     * leitura continuaria dizendo que a vaga está ATIVA.
+     */
+    @Test
+    @Order(9)
+    public void cancelamentoChegaNaProjecaoPelosDoisLados() throws Exception {
+        Cenario c = cenario(20);
+        long pedido = pedir(c, c.produto(), 1, c.comprador()).corpo().get("id").asLong();
+        aguardar(30, () -> projetado(c.comprador(), pedido) != null, "o pedido aparecer na projeção");
+
+        assertEquals(200, cancelar(c, pedido).status());
+
+        aguardar(30, () -> "CANCELADO".equals(projetado(c.comprador(), pedido).get("status").asText()),
+            "o PedidoStatusAlterado chegar do núcleo");
+        aguardar(30, () -> "LIBERADA".equals(projetado(c.comprador(), pedido).get("retirada").get("status").asText()),
+            "o AtendimentoLiberado chegar da Entrega");
+        assertEquals("CANCELADO", projetado(c.comprador(), pedido).get("fatura_status").asText());
+    }
+
     @Test
     @Order(99)
     public void servicoParadoDerrubaSoAsPropriasRotas() throws Exception {
@@ -235,6 +298,13 @@ public class FluxoPontaAPontaTest {
     private static String statusDaReservaDeEstoque(long pedido) throws Exception {
         JsonNode reservas = enviar("GET", "/api/produtos/reservas?pedidoIds=" + pedido, null).corpo();
         return reservas.isEmpty() ? "" : reservas.get(0).get("status").asText();
+    }
+
+    /** A linha do read model, ou null enquanto os eventos não chegaram. */
+    private static JsonNode projetado(long comprador, long pedido) throws Exception {
+        for (JsonNode linha : enviar("GET", "/api/consultas/pedidos?compradorId=" + comprador, null).corpo())
+            if (linha.get("id").asLong() == pedido) return linha;
+        return null;
     }
 
     private static String statusDaRetirada(long pedido) throws Exception {
