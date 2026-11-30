@@ -29,8 +29,10 @@
       decisao registrada no ADR-0012: um modulo compartilhado acoplaria o
       deploy dos tres por 40 linhas, contra o que os ADR-0003 e 0004
       escolheram. A duplicacao e o preco declarado dessa escolha, e declarar
-      isso aqui e melhor que deixar o quality gate vermelho -- gate que fica
+      isso aqui e melhor que deixar o quality gate vermelho: gate que fica
       vermelho por motivo conhecido ensina a equipe a ignorar o gate.
+      (Dois hifens seguidos sao ilegais dentro de comentario XML, e o pom
+      quebra sem o maven dizer onde.)
     -->
     <sonar.cpd.exclusions>**/observabilidade/Correlacao.java,**/observabilidade/CorrelacaoFiltro.java</sonar.cpd.exclusions>
   </properties>
