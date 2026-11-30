@@ -26,6 +26,19 @@ public class ProducaoService {
     public void desativar(long id) { repository.desativar(id); }
     public Map<String, Object> criarLote(long produtoId, Map<String, Object> dados) { validarLote(dados); return repository.criarLote(produtoId, dados); }
     public Map<String, Object> atualizarLote(long loteId, Map<String, Object> dados) { validarLote(dados); repository.atualizarLote(loteId, dados); return repository.lote(loteId); }
+
+    /**
+     * Versao que confere a POSSE: o lote informado tem de ser do produto da
+     * URL. Sem isso, PUT /produtos/5/lotes/99 atualizava o lote 99 mesmo que
+     * ele fosse do produto 2 -- a URL afirmava uma coisa e o efeito era outra,
+     * e nenhum erro aparecia.
+     */
+    public Map<String, Object> atualizarLote(long produtoId, long loteId, Map<String, Object> dados) {
+        boolean desteProduto = repository.donoDoLote(loteId).stream()
+            .anyMatch(lote -> ((Number) lote.get("produto_id")).longValue() == produtoId);
+        if (!desteProduto) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Lote não encontrado neste produto");
+        return atualizarLote(loteId, dados);
+    }
     public Map<String, Object> resumo(long id) {
         Map<String, Object> produto = produtoAtivo(id);
         Map<String, Object> resumo = new LinkedHashMap<>();

@@ -17,14 +17,20 @@ public class FaturamentoRepository {
         return db.queryForObject("SELECT last_insert_rowid()", Long.class);
     }
 
+    /**
+     * O id do usuario vai como PARAMETRO. So o fragmento da clausula muda com a
+     * visao, e ele e um de dois textos fixos escolhidos aqui -- a entrada do
+     * usuario nunca entra na string da consulta.
+     */
     public List<Map<String, Object>> listar(String visao, long usuarioId) {
-        String filtro = "vendedor".equals(visao)
-            ? "EXISTS (SELECT 1 FROM item_pedido i WHERE i.pedido_id=p.id AND i.vendedor_id=" + usuarioId + ")"
-            : "p.comprador_id=" + usuarioId;
+        // A visao entra como PARAMETRO do WHERE, nao como fragmento concatenado:
+        // a consulta e texto estatico e os dois ramos ficam visiveis nela.
         String sql = "SELECT f.id, f.pedido_id, f.valor, f.status, u.nome comprador_nome, u.email comprador_email, p.status pedido_status, p.data_pedido, "
             + "(SELECT group_concat(i.produto_nome || ' | qtd: ' || i.quantidade || ' | unitário: R$ ' || i.preco_unitario, char(10)) FROM item_pedido i WHERE i.pedido_id=p.id) produtos "
-            + "FROM fatura f JOIN pedido p ON p.id=f.pedido_id JOIN usuario u ON u.id=p.comprador_id WHERE " + filtro + " ORDER BY f.id DESC";
-        return db.queryForList(sql);
+            + "FROM fatura f JOIN pedido p ON p.id=f.pedido_id JOIN usuario u ON u.id=p.comprador_id "
+            + "WHERE ((? = 'vendedor' AND EXISTS (SELECT 1 FROM item_pedido i WHERE i.pedido_id=p.id AND i.vendedor_id=?)) "
+            + "    OR (? <> 'vendedor' AND p.comprador_id=?)) ORDER BY f.id DESC";
+        return db.queryForList(sql, visao, usuarioId, visao, usuarioId);
     }
 
     public Map<String, Object> atualizar(long id, double valor, String status) {
