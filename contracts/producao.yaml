@@ -148,6 +148,8 @@ paths:
                 $ref: '#/components/schemas/ContadoresDoLote'
         '400':
           $ref: '#/components/responses/Erro'
+        '404':
+          $ref: '#/components/responses/Erro'
   /interno/produtos/{id}:
     get:
       operationId: resumoDoProduto
