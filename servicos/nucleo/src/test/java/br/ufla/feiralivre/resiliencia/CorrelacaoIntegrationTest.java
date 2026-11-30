@@ -37,6 +37,7 @@ import br.ufla.feiralivre.ServicosSimulados;
 import br.ufla.feiralivre.TestData;
 import br.ufla.feiralivre.consulta.service.ProjecaoPedidoService;
 import br.ufla.feiralivre.observabilidade.Correlacao;
+import br.ufla.feiralivre.observabilidade.CorrelacaoFiltro;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -67,6 +68,8 @@ public class CorrelacaoIntegrationTest extends ServicosSimulados {
 
     private ListAppender<ILoggingEvent> linhasDeLog;
     private Logger logger;
+    private ListAppender<ILoggingEvent> linhasDoFiltro;
+    private Logger loggerDoFiltro;
 
     @BeforeEach
     public void escutarOLog() {
@@ -74,11 +77,17 @@ public class CorrelacaoIntegrationTest extends ServicosSimulados {
         linhasDeLog.start();
         logger = (Logger) LoggerFactory.getLogger(ProjecaoPedidoService.class);
         logger.addAppender(linhasDeLog);
+
+        linhasDoFiltro = new ListAppender<>();
+        linhasDoFiltro.start();
+        loggerDoFiltro = (Logger) LoggerFactory.getLogger(CorrelacaoFiltro.class);
+        loggerDoFiltro.addAppender(linhasDoFiltro);
     }
 
     @AfterEach
     public void pararDeEscutar() {
         if (logger != null) logger.detachAppender(linhasDeLog);
+        if (loggerDoFiltro != null) loggerDoFiltro.detachAppender(linhasDoFiltro);
     }
 
     @Test
@@ -186,6 +195,51 @@ public class CorrelacaoIntegrationTest extends ServicosSimulados {
         assertEquals("abcDEF123_.-", Correlacao.definir("abc DEF/123\n_.-#"),
             "só sobram caracteres seguros para uma linha de log");
         Correlacao.limpar();
+    }
+
+    /**
+     * <b>O defeito que rodar o roteiro do caos encontrou.</b> O rastreio
+     * existia e não era demonstrável: Produção e Entrega recebiam o id no
+     * cabeçalho, punham no MDC e não escreviam log nenhum no caminho do
+     * pedido — então o C5 do roteiro procurava o id no log dos dois e não
+     * achava nada. Um rastro que não se acha é igual a não ter rastro.
+     *
+     * <p>A ordem dentro do {@code finally} também está presa aqui: a linha
+     * sai <b>antes</b> de {@code Correlacao.limpar()}. Invertido, ela sai sem
+     * o id — justamente a linha que existe para carregá-lo, e sem erro nenhum
+     * que denuncie.
+     */
+    @Test
+    public void todaRequisicaoDeixaUmaLinhaDeLogComOId() {
+        String id = "rastro-filtro-" + System.nanoTime();
+        HttpHeaders cabecalhos = new HttpHeaders();
+        cabecalhos.set(Correlacao.CABECALHO, id);
+
+        restTemplate.exchange("/api/pedidos?compradorId=1", org.springframework.http.HttpMethod.GET,
+            new HttpEntity<>(cabecalhos), List.class);
+
+        ILoggingEvent linha = linhasDoFiltro.list.stream()
+            .filter(l -> id.equals(l.getMDCPropertyMap().get(Correlacao.CHAVE)))
+            .findFirst().orElse(null);
+        assertNotNull(linha, "a requisição precisa deixar uma linha de log com o id");
+        assertTrue(linha.getFormattedMessage().contains("GET /api/pedidos"),
+            "a linha diz o método e o caminho: " + linha.getFormattedMessage());
+        assertFalse(linha.getFormattedMessage().contains("compradorId"),
+            "a query string fica fora do log de propósito: é onde dado de quem usa aparece sem ninguém decidir");
+    }
+
+    /**
+     * O healthcheck do Compose bate no {@code /actuator/health} a cada poucos
+     * segundos. Uma linha por batida afogaria o rastro que o C5 existe para
+     * mostrar, então o actuator fica fora do log de acesso — e o MDC continua
+     * valendo para qualquer linha que o próprio actuator gere.
+     */
+    @Test
+    public void oActuatorNaoEntraNoLogDeAcesso() {
+        restTemplate.getForEntity("/actuator/health", Map.class);
+
+        assertTrue(linhasDoFiltro.list.stream().noneMatch(l -> l.getFormattedMessage().contains("/actuator")),
+            "o healthcheck não pode virar ruído no log");
     }
 
     private ILoggingEvent linhaComMensagem(String trecho) {
