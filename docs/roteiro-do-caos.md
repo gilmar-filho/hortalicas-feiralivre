@@ -77,8 +77,12 @@ docker compose exec nucleo curl -s localhost:8081/actuator/health
   as rotas que não dependem dela — era justamente o que acontecia antes do D7,
   quando o pool de threads esvaziava.
 
-**Depois de ~10 s**, o circuito vai para `HALF_OPEN` e fecha nas duas primeiras
-chamadas bem-sucedidas.
+**Depois de ~10 s** o circuito vai para `HALF_OPEN`, e fecha nas duas primeiras
+chamadas bem-sucedidas. O script espera isso acontecer e **imprime a transição**
+antes de seguir — não por capricho: um circuito meio-aberto recusa chamada na
+hora, então o cenário seguinte falharia por causa da falha anterior. Foi
+exatamente o que aconteceu na primeira execução de verdade deste roteiro (ver
+o fim desta página).
 
 ---
 
@@ -95,8 +99,10 @@ timeout, a thread do núcleo ficaria presa para sempre.
 **O que esperar:**
 
 - O pedido falha em poucos segundos em vez de nunca terminar.
-- O tempo total é o timeout de leitura multiplicado pelas tentativas da
-  operação (as leituras repetem até três vezes; as reservas, nenhuma).
+- O tempo total é o timeout de leitura **multiplicado pelas tentativas da
+  operação** — as leituras repetem até três vezes, as reservas nenhuma. Com
+  3 s de leitura, medido: **7 s**. Quem esperar "3 s" vai achar que está
+  quebrado; é por isso que o número não está no título.
 
 ```bash
 docker compose unpause producao
@@ -141,7 +147,11 @@ docker compose logs entrega  | grep meu-rastro
 **O que esperar:**
 
 - O id aparece no log dos **três** serviços. Em Produção e Entrega ele chegou
-  por cabeçalho HTTP.
+  por cabeçalho HTTP, e a linha que o carrega é o **log de acesso** do
+  `CorrelacaoFiltro`: um `MÉTODO /caminho -> status em Nms` por requisição.
+  Essa linha existe por causa deste cenário — sem ela o rastro existia no MDC
+  dos dois serviços e **não aparecia em log nenhum**, porque nada no caminho
+  do pedido logava ali (ver o fim desta página).
 - E aparece na linha da **projeção**, que roda segundos depois, em outra
   thread, sem requisição nenhuma — ali ele chegou **dentro do payload do
   evento**. Essa última linha é a que prova que o rastro atravessou o outbox e
@@ -185,6 +195,12 @@ A janela semeada tem capacidade para 3 compradores. O quarto recebe **409**.
   preso a um pedido que não existe.
 - Nenhum pedido pela metade é persistido.
 
+O script **conta** em vez de narrar: soma os 200 e os 409, e confere
+`estoque_depois == estoque_antes - aceitos`. Se não houver nenhum 409 ele diz
+em voz alta que **o cenário não provou nada**, em vez de afirmar que a
+compensação rodou. E ele fecha o circuito antes de começar — senão a recusa
+vem do circuit breaker do D7, não da SAGA do D5, e os dois se parecem na tela.
+
 É a SAGA orquestrada do D5: o estoque é reservado antes da vaga, e quando a
 vaga falha o orquestrador desfaz a reserva. As compensações são idempotentes, e
 é isso que permite que elas tenham retry (D7).
@@ -199,6 +215,7 @@ vaga falha o orquestrador desfaz a reserva. As compensações são idempotentes,
 | C1/C5 não mostram linha nenhuma de log | `docker compose logs` traz poucas linhas; aumente o `--tail` |
 | C7 devolve **400** em vez de 409 | a data não caiu no dia da janela (sábado). O script calcula; à mão, confira `GET /api/retiradas/ocorrencias?vendedorId=1` |
 | C2 não abre o circuito | menos de 5 chamadas na janela, ou as respostas foram 4xx — o breaker **ignora** 4xx de propósito (ADR-0012) |
+| C7 devolve **500** em tudo e nenhum 409 | o circuito ficou aberto de um cenário anterior: a chamada é recusada antes de sair. Rodar `c7` sozinho resolve; o script fecha o circuito primeiro justamente por isso |
 | O estado do circuito sai `DESCONHECIDO` | o formato do `/actuator/circuitbreakers` mudou; o script imprime o JSON cru para você ler |
 
 **Para zerar tudo e começar de novo:**
@@ -206,3 +223,43 @@ vaga falha o orquestrador desfaz a reserva. As compensações são idempotentes,
 ```bash
 docker compose down -v && docker compose up -d --wait
 ```
+
+---
+
+## O que a primeira execução de verdade encontrou
+
+Este roteiro passou no `bash -n` e foi escrito lendo o código. Na primeira vez
+que rodou **contra o Compose no ar**, achou três defeitos — e isso é o
+argumento inteiro a favor de rodar a demo antes de gravá-la, porque nos três o
+script terminou com **exit 0**, dizendo que tudo tinha dado certo.
+
+**1. O C2 lia o circuito errado, e imprimia `CLOSED` com o circuito aberto.**
+A resposta do `/actuator/circuitbreakers` traz todos os circuitos num objeto
+só, em ordem alfabética — `entrega` antes de `producao`. O `grep` por `"state"`
+pegava o primeiro, então perguntar pela Produção devolvia o estado da Entrega.
+O cenário narrava o **contrário** do que havia acontecido. Hoje a leitura
+recorta o objeto daquele circuito antes de ler, e não existe mais nenhum
+atalho que devolva "algum" estado.
+
+**2. O C7 nunca exercitou a SAGA.** As falhas do C2 e do C3 deixavam o circuito
+meio-aberto, e o C7 vinha em seguida: as cinco tentativas eram recusadas pelo
+circuit breaker antes de sair pela rede, davam cinco HTTP 500, e o script
+anunciava "o primeiro 409 acima é a SAGA recusando E compensando" — não havia
+409 nenhum. O estoque antes e depois era igual, o que o script lia como
+"o estoque voltou", quando na verdade nada tinha sido reservado. **Dois
+cenários que não falham podem envenenar o terceiro**, e essa é a diferença
+entre rodar um cenário e rodar o roteiro.
+
+**3. O rastreio do D7 existia e não era demonstrável.** O C5 procurava o id de
+correlação no log dos três serviços e achava só no núcleo. Não era bug do
+rastreio: Produção e Entrega recebiam o id no cabeçalho e punham no MDC
+corretamente — só não escreviam **log nenhum** no caminho do pedido, e MDC sem
+linha de log é invisível. Um rastro que não se acha é igual a não ter rastro, e
+a rubrica pede "correlation-id em todo log". O conserto foi no código, não no
+roteiro: o `CorrelacaoFiltro` passou a registrar uma linha por requisição.
+
+O que os três têm em comum: **nenhum teste automatizado podia tê-los achado**.
+O primeiro e o segundo são defeitos do próprio roteiro, que não roda no CI. O
+terceiro não era comportamento errado — era uma linha de log que não existia, e
+não há teste que reprove por ausência de observabilidade. Só rodar encontra
+isso.

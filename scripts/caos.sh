@@ -31,28 +31,68 @@ exigir() {
   exit 1
 }
 
-# Le o estado de um circuito sem jq. Se o formato da resposta mudar, imprime o
-# JSON cru em vez de devolver vazio em silencio -- um roteiro que mente e pior
-# que um roteiro que nao roda.
+# Le o estado de um circuito sem jq.
+#
+# O RECORTE e a parte que importa. A resposta do actuator traz todos os
+# circuitos num objeto so, em ordem alfabetica -- "entrega" antes de
+# "producao". Um grep solto por '"state"' pega o PRIMEIRO, entao perguntar
+# pelo estado da "producao" devolvia o estado da "entrega": na primeira
+# execucao de verdade deste roteiro, o C2 imprimiu CLOSED com o circuito
+# aberto. Nada falhou, nada avisou, e o cenario narrou o contrario do que
+# tinha acontecido. Por isso aqui se recorta o objeto DESTE circuito antes de
+# ler, e por isso nao existe mais atalho nenhum que devolva "algum" estado:
+# roteiro que mente e pior que roteiro que nao roda.
 estado_do_circuito() {
   local servico="$1" json estado
   json=$(nucleo_curl "/actuator/circuitbreakers")
+  case "$json" in
+    *"\"$servico\":{"*) ;;
+    *)
+      echo "DESCONHECIDO (o circuito '$servico' nao esta na resposta do actuator, veja abaixo)" >&2
+      printf '%s\n' "$json" >&2
+      return 1
+      ;;
+  esac
   estado=$(printf '%s' "$json" \
-    | tr '{' '\n' \
-    | grep -A2 "\"$servico\"" \
+    | sed -e "s/.*\"$servico\":{//" -e 's/}.*//' \
     | grep -oE '"state":"[A-Z_]+"' \
     | head -1 \
-    | grep -oE '[A-Z_]+"$' \
-    | tr -d '"')
+    | grep -oE '[A-Z_]+')
   if [ -z "$estado" ]; then
-    estado=$(printf '%s' "$json" | grep -oE '"state":"[A-Z_]+"' | head -1 | grep -oE '[A-Z_]+"$' | tr -d '"')
-  fi
-  if [ -z "$estado" ]; then
-    echo "DESCONHECIDO (resposta inesperada do actuator, veja abaixo)" >&2
+    echo "DESCONHECIDO (formato inesperado do actuator, veja abaixo)" >&2
     printf '%s\n' "$json" >&2
     return 1
   fi
   printf '%s\n' "$estado"
+}
+
+# Devolve o circuito ao estado fechado antes do proximo cenario, e mostra a
+# recuperacao acontecendo (OPEN -> HALF_OPEN -> CLOSED).
+#
+# Nao e arrumacao: um circuito meio-aberto recusa chamada na hora, entao o
+# cenario SEGUINTE falha por causa da falha ANTERIOR. Foi exatamente o que
+# aconteceu na primeira execucao de verdade -- o C7 viu cinco HTTP 500, nenhum
+# 409, e narrou uma compensacao de SAGA que nunca rodou. O meio-aberto precisa
+# de duas chamadas bem-sucedidas para fechar, e cada volta do laco faz uma.
+fechar_circuito() {
+  local servico="$1" tentativa estado
+  for tentativa in 1 2 3 4 5 6 7 8 9 10; do
+    estado=$(estado_do_circuito "$servico" 2>/dev/null || echo DESCONHECIDO)
+    if [ "$estado" = "CLOSED" ]; then
+      printf '  -> circuito %s: CLOSED (depois de %s verificacao(oes))\n' "$servico" "$tentativa"
+      return 0
+    fi
+    printf '  -> circuito %s: %s -- uma chamada bem-sucedida para fechar...\n' "$servico" "$estado"
+    pedir >/dev/null
+    sleep 2
+  done
+  ocre "  Atencao: o circuito $servico ficou em $estado. O cenario seguinte pode falhar pela falha anterior."
+  return 1
+}
+
+# Estoque do produto 1, so o numero.
+estoque_do_produto_1() {
+  curl -s "$BASE/api/produtos?usuarioId=1" | grep -oE '"estoque":[0-9]+' | head -1 | grep -oE '[0-9]+'
 }
 
 nucleo_curl() { $COMPOSE exec -T nucleo curl -fsS "http://localhost:8081$1" 2>/dev/null; }
@@ -104,8 +144,10 @@ c1() {
                         || ocre "     Atencao: esperava 200. Veja '$COMPOSE logs nucleo'."
 
   echo "  -> a projecao parou de receber eventos; o outbox acumula PENDENTE."
-  passo "$COMPOSE logs --tail 5 nucleo | grep Outbox"
-  $COMPOSE logs --tail 40 nucleo 2>/dev/null | grep -i "outbox" | tail -3 || cinza "     (sem linha de outbox ainda; o rele roda a cada 1s)"
+  sleep 3
+  passo "$COMPOSE logs --tail 120 nucleo | grep Outbox"
+  $COMPOSE logs --tail 120 nucleo 2>/dev/null | grep -i "outbox" | tail -3 \
+    || cinza "     (nenhuma linha de outbox; o rele roda a cada 1s -- aumente o --tail)"
 
   echo "  -> religando o broker..."
   passo "$COMPOSE start rabbitmq"
@@ -134,21 +176,26 @@ c2() {
   echo "  -> saude do nucleo:"
   nucleo_curl "/actuator/health" | head -c 200; echo
   verde "     Se o status acima e UP com o circuito OPEN, o C2 passou."
+  cinza "     (com allow-health-indicator-to-fail no padrao, o circuito aberto"
+  cinza "      derrubaria o health e o Docker reiniciaria quem se protegia)"
 
   echo "  -> as rotas que NAO dependem da Producao seguem no ar:"
   printf '     GET /api/usuario/atual -> HTTP %s\n' "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/usuario/atual?usuarioId=1")"
 
   passo "$COMPOSE start producao"
   $COMPOSE start producao >/dev/null
-  sleep 20
-  echo "  -> depois da espera o circuito volta: $(estado_do_circuito producao || true)"
+  sleep 15
+  echo "  -> a Producao voltou; agora o circuito se recupera:"
+  fechar_circuito producao || true
+  verde "     OPEN -> HALF_OPEN -> CLOSED, sem ninguem reiniciar nada."
 }
 
 c3() {
-  titulo "C3 - A Producao congela: o TIMEOUT desiste em 3s"
+  titulo "C3 - A Producao congela: o TIMEOUT desiste"
   esperar "com o container PAUSADO a conexao e aceita e ninguem responde."
-  esperar "Sem timeout a thread ficaria presa para sempre; com timeout o pedido"
-  esperar "falha em cerca de 3 segundos por tentativa."
+  esperar "Sem timeout a thread ficaria presa para sempre. Com timeout o pedido"
+  esperar "falha em alguns segundos: 3s de leitura POR TENTATIVA, e a consulta"
+  esperar "do produto repete tres vezes (as reservas nao repetem -- D7)."
 
   passo "$COMPOSE pause producao"
   $COMPOSE pause producao >/dev/null
@@ -162,6 +209,8 @@ c3() {
 
   passo "$COMPOSE unpause producao"
   $COMPOSE unpause producao >/dev/null
+  echo "  -> as falhas do congelamento tambem contam para o circuito:"
+  fechar_circuito producao || true
 }
 
 c4() {
@@ -198,12 +247,23 @@ c5() {
     -d '{"produtoId":1,"quantidade":1,"horarioRetiradaId":1,"dataRetirada":"'"$(data_da_janela)"'","compradorId":1}'
   sleep 5
 
-  local servico
+  local servico achadas origem
   for servico in nucleo producao entrega; do
-    echo "  --- $servico ---"
-    $COMPOSE logs --tail 400 "$servico" 2>/dev/null | grep "$id" | tail -3 || cinza "     (nenhuma linha com o id)"
+    case "$servico" in
+      nucleo) origem="requisicao de entrada, e a projecao (que veio DENTRO do evento)" ;;
+      *)      origem="cabecalho HTTP vindo do nucleo" ;;
+    esac
+    echo "  --- $servico ($origem) ---"
+    achadas=$($COMPOSE logs --tail 600 "$servico" 2>/dev/null | grep -c "$id")
+    if [ "${achadas:-0}" -gt 0 ]; then
+      $COMPOSE logs --tail 600 "$servico" 2>/dev/null | grep "$id" | tail -3
+      verde "     $achadas linha(s) com o id."
+    else
+      ocre "     NENHUMA linha com o id -- o rastro nao esta se achando neste servico."
+    fi
   done
-  verde "     O id na linha da projecao e a prova de que o rastro atravessou o broker."
+  verde "     O id na linha da projecao e a prova de que o rastro atravessou o broker:"
+  cinza "     ela roda segundos depois, em outra thread, sem requisicao nenhuma."
 }
 
 c6() {
@@ -228,8 +288,12 @@ c7() {
   esperar "pela compensacao do D5. Nenhum lote fica preso a um pedido que nao"
   esperar "existe."
 
-  echo "  -> estoque do produto 1 antes:"
-  curl -s "$BASE/api/produtos?usuarioId=1" | grep -oE '"estoque":[0-9]+' | head -1
+  echo "  -> o circuito precisa estar fechado, senao a recusa vem do D7 e nao da SAGA:"
+  fechar_circuito producao || true
+
+  local antes depois esperado sucessos=0 recusas=0 outros=0 status
+  antes=$(estoque_do_produto_1)
+  echo "  -> estoque do produto 1 antes: ${antes:-?}"
 
   echo "  -> enchendo a janela (cada comprador novo ocupa uma vaga):"
   local i comprador
@@ -237,14 +301,36 @@ c7() {
     comprador=$(curl -s -X POST "$BASE/api/usuario" -H 'Content-Type: application/json' \
       -d '{"nome":"caos","email":"caos-'"$(date +%s)-$i"'@local","senha":"123456"}' \
       | grep -oE '"id":[0-9]+' | head -1 | grep -oE '[0-9]+')
-    printf '     comprador %s -> HTTP %s\n' "$comprador" \
-      "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/pedidos" \
-        -H 'Content-Type: application/json' \
-        -d '{"produtoId":1,"quantidade":1,"horarioRetiradaId":1,"dataRetirada":"'"$(data_da_janela)"'","compradorId":'"$comprador"'}')"
+    status=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/pedidos" \
+      -H 'Content-Type: application/json' \
+      -d '{"produtoId":1,"quantidade":1,"horarioRetiradaId":1,"dataRetirada":"'"$(data_da_janela)"'","compradorId":'"$comprador"'}')
+    printf '     comprador %s -> HTTP %s\n' "$comprador" "$status"
+    case "$status" in
+      200) sucessos=$((sucessos + 1)) ;;
+      409) recusas=$((recusas + 1)) ;;
+      *)   outros=$((outros + 1)) ;;
+    esac
   done
-  verde "     O primeiro 409 acima e a SAGA recusando E compensando."
-  echo "  -> estoque do produto 1 depois (o do pedido recusado voltou):"
-  curl -s "$BASE/api/produtos?usuarioId=1" | grep -oE '"estoque":[0-9]+' | head -1
+
+  if [ "$recusas" -eq 0 ]; then
+    ocre "     Atencao: NENHUM 409. A janela nao encheu, entao a compensacao NAO"
+    ocre "     foi exercitada -- o cenario nao provou nada. Zere o estado com"
+    ocre "     '$COMPOSE down -v', suba de novo e rode o C7 sozinho."
+  else
+    verde "     $recusas recusa(s) com 409: a SAGA recusou E compensou."
+  fi
+  [ "$outros" -gt 0 ] && ocre "     $outros resposta(s) fora de 200/409 -- veja '$COMPOSE logs nucleo'."
+
+  depois=$(estoque_do_produto_1)
+  esperado=$((antes - sucessos))
+  echo "  -> estoque depois: ${depois:-?}   (antes $antes, $sucessos aceito(s) => esperado $esperado)"
+  if [ "${depois:-x}" = "$esperado" ]; then
+    verde "     Bate: o estoque do pedido RECUSADO voltou ao lote. Nenhum lote"
+    verde "     ficou preso a um pedido que nao existe."
+  else
+    ocre "     NAO bate. Se depois < esperado, sobrou reserva de um pedido que"
+    ocre "     nao existe -- a compensacao do D5 nao rodou."
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -255,7 +341,7 @@ Roteiro do caos - hortalicas-feiralivre
 
   c1    O broker cai: o pedido continua, a leitura atrasa        (D4, D6)
   c2    A Producao cai: o circuito abre e o nucleo nao morre     (D7)
-  c3    A Producao congela: o timeout desiste em 3s              (D7)
+  c3    A Producao congela: o timeout desiste                     (D7)
   c4    A projecao corrompe: o replay reconstroi da fita         (D6)
   c5    O rastro: um id de correlacao nos tres servicos          (D7)
   c6    A flag de emergencia: a tela deixa de depender do broker (D8)

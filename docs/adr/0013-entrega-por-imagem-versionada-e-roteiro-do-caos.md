@@ -151,6 +151,36 @@ Decisões de implementação do script:
   uma data qualquer o cenário falharia com 400 — por motivo errado.
 - **Virar a feature flag não é automatizado**, de propósito: isso é decisão de
   gente.
+- **Cada cenário devolve o sistema a um estado limpo antes do seguinte.** Em
+  particular, o circuito volta a `CLOSED` entre cenários: um circuito
+  meio-aberto recusa chamada na hora, e o cenário seguinte falharia pela falha
+  anterior. Isso não foi previsto — foi aprendido rodando (ver abaixo).
+
+### 7. O roteiro foi rodado, e achou três defeitos
+
+Esta seção existe porque a decisão 6 não basta. Um roteiro escrito lendo o
+código e aprovado pelo `bash -n` passou **com exit 0** nas três vezes em que
+mentiu:
+
+1. **A leitura do estado do circuito pegava o circuito errado** — o
+   `/actuator/circuitbreakers` devolve todos num objeto só, em ordem
+   alfabética, e o `grep` pegava o primeiro: perguntar pela Produção devolvia
+   o estado da Entrega. O C2 imprimia `CLOSED` com o circuito aberto.
+2. **O C7 nunca exercitou a SAGA** — as falhas do C2 e do C3 deixavam o
+   circuito meio-aberto, as cinco tentativas eram recusadas antes de sair pela
+   rede, e o script anunciava um 409 que não existia. Dois cenários que não
+   falham podem envenenar o terceiro.
+3. **O rastreio do D7 existia e não era demonstrável** — Produção e Entrega
+   recebiam o id no cabeçalho e punham no MDC, mas não escreviam log nenhum no
+   caminho do pedido. MDC sem linha de log é invisível. Este foi consertado no
+   código: o `CorrelacaoFiltro` passou a registrar uma linha por requisição.
+
+**Nenhum teste automatizado podia ter achado os três.** Os dois primeiros são
+do roteiro, que não roda no CI por depender de parar e pausar containers; o
+terceiro não era comportamento errado, era uma linha de log que não existia — e
+não há teste que reprove por ausência de observabilidade. É o argumento a favor
+de rodar a demo antes de gravá-la, e está escrito aqui para que a próxima
+pessoa não confunda "o script roda" com "o sistema faz o que o script diz".
 
 ## O que este ADR não resolve, e é dívida declarada
 
@@ -186,9 +216,13 @@ erro diz qual variável falta.
 
 **O roteiro do caos é código que ninguém testa.** Ele não roda no CI (depende
 de parar e pausar containers) e vai apodrecer se as rotas mudarem. O preço é
-aceito: o valor dele é na hora da demonstração e do incidente, e um roteiro que
-quebrou é visivelmente quebrado — diferente de um teste que passa sem provar
-nada.
+aceito: o valor dele é na hora da demonstração e do incidente. Mas a frase
+original desta nota dizia que "um roteiro que quebrou é visivelmente quebrado",
+e a primeira execução de verdade derrubou isso: ele **não** quebra
+visivelmente. Ele termina com exit 0 e narra o contrário do que aconteceu —
+exatamente o modo de falha que o roteiro existe para impedir, acontecendo no
+roteiro. A defesa que sobrou é a que a decisão 6 já tinha escolhido: imprimir a
+expectativa antes de agir, e **contar em vez de narrar** onde dá para contar.
 
 **A duplicação das classes de correlação passou a ser declarada no Sonar**
 (`sonar.cpd.exclusions`), em vez de deixar o gate vermelho por um motivo que a
