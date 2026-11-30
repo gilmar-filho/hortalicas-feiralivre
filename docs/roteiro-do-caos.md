@@ -35,7 +35,7 @@ docker compose up -d --wait
 docker compose stop rabbitmq
 ```
 
-**O que esperar**
+**O que esperar:**
 
 - `POST /api/pedidos` responde **200**. A escrita não depende do broker: o
   evento é gravado no outbox, na mesma transação do pedido.
@@ -62,7 +62,7 @@ docker compose exec nucleo curl -s localhost:8081/actuator/circuitbreakers
 docker compose exec nucleo curl -s localhost:8081/actuator/health
 ```
 
-**O que esperar**
+**O que esperar:**
 
 - Os primeiros pedidos falham **depois do timeout**; a partir de cinco falhas
   na janela, o circuito `producao` vai para **OPEN**.
@@ -92,7 +92,7 @@ docker compose pause producao
 pausado a **conexão é aceita** e ninguém responde. É o caso em que, sem
 timeout, a thread do núcleo ficaria presa para sempre.
 
-**O que esperar**
+**O que esperar:**
 
 - O pedido falha em poucos segundos em vez de nunca terminar.
 - O tempo total é o timeout de leitura multiplicado pelas tentativas da
@@ -111,7 +111,7 @@ docker compose exec nucleo curl -fsS -X POST \
   http://localhost:8081/interno/projecoes/pedidos/replay
 ```
 
-**O que esperar**
+**O que esperar:**
 
 - A resposta diz quantos eventos havia na fita, quantos foram aplicados e
   quantos pedidos ficaram visíveis.
@@ -138,7 +138,7 @@ docker compose logs producao | grep meu-rastro
 docker compose logs entrega  | grep meu-rastro
 ```
 
-**O que esperar**
+**O que esperar:**
 
 - O id aparece no log dos **três** serviços. Em Produção e Entrega ele chegou
   por cabeçalho HTTP.
@@ -156,7 +156,7 @@ curl -s localhost:8080/api/configuracao
 FLAG_LEITURA_PELA_PROJECAO=false docker compose up -d --force-recreate nucleo
 ```
 
-**O que esperar**
+**O que esperar:**
 
 - `/api/configuracao` passa a responder `leituraPelaProjecao: false`.
 - A tela de pedidos volta a **compor no navegador** — duas requisições, o
@@ -178,7 +178,7 @@ gente.
 
 A janela semeada tem capacidade para 3 compradores. O quarto recebe **409**.
 
-**O que esperar**
+**O que esperar:**
 
 - O pedido recusado devolve 409 com "Janela de retirada cheia".
 - O estoque que já havia sido reservado **volta ao lote**. Nenhum lote fica

@@ -24,5 +24,14 @@
     <sonar.host.url>https://sonarcloud.io</sonar.host.url>
     <!-- O e2e sobe o Compose inteiro; fora da analise de codigo. -->
     <sonar.exclusions>e2e/**,frontend/**</sonar.exclusions>
+    <!--
+      Correlacao e CorrelacaoFiltro sao IDENTICAS nos tres servicos, por
+      decisao registrada no ADR-0012: um modulo compartilhado acoplaria o
+      deploy dos tres por 40 linhas, contra o que os ADR-0003 e 0004
+      escolheram. A duplicacao e o preco declarado dessa escolha, e declarar
+      isso aqui e melhor que deixar o quality gate vermelho -- gate que fica
+      vermelho por motivo conhecido ensina a equipe a ignorar o gate.
+    -->
+    <sonar.cpd.exclusions>**/observabilidade/Correlacao.java,**/observabilidade/CorrelacaoFiltro.java</sonar.cpd.exclusions>
   </properties>
 </project>

@@ -33,6 +33,8 @@ O projeto adota práticas de **CI/CD em monorepo**, garantindo que o código na 
   com Resilience4j (D7).
 - **Rastreio:** id de correlação em toda linha de log dos três serviços, que
   atravessa o outbox dentro do payload do evento (D7).
+- **Entrega:** imagens versionadas no GHCR, Compose de produção separado,
+  segredos por contrato e feature flag servida pela API (D8).
 
 ## 🏗️ Arquitetura
 
@@ -152,7 +154,8 @@ Entrega](docs/adr/0003-extracao-de-producao-e-entrega.md) ·
 [0009 — Qualidade contínua com SonarCloud](docs/adr/0009-qualidade-continua-com-sonarcloud.md) ·
 [0010 — SAGA orquestrada com compensação](docs/adr/0010-saga-orquestrada-com-compensacao.md) ·
 [0011 — Read model de pedidos alimentado por eventos](docs/adr/0011-read-model-de-pedidos-alimentado-por-eventos.md) ·
-[0012 — Resiliência por operação e rastreio que atravessa o outbox](docs/adr/0012-resiliencia-por-operacao-e-rastreio-que-atravessa-o-outbox.md)
+[0012 — Resiliência por operação e rastreio que atravessa o outbox](docs/adr/0012-resiliencia-por-operacao-e-rastreio-que-atravessa-o-outbox.md) ·
+[0013 — Entrega por imagem versionada e roteiro do caos](docs/adr/0013-entrega-por-imagem-versionada-e-roteiro-do-caos.md)
 
 ## ▶️ Como Utilizar
 
@@ -199,6 +202,100 @@ Qualquer Pull Request aberto passará automaticamente pelas verificações de `B
 > No dia da apresentação, construa as imagens com antecedência: o
 > primeiro `--build` de um clone limpo baixa as dependências de três
 > projetos Maven mais o npm, e a rede da sala pode não ser confiável.
+
+## 🚀 Entrega e operação (D8)
+
+### Do zero, em três comandos
+
+```bash
+git clone https://github.com/gilmar-filho/hortalicas-feiralivre.git
+cd hortalicas-feiralivre
+docker compose up --build --wait
+```
+
+Abra `http://localhost:8080`. Requisitos: **Docker** com Compose e **8 GB de
+RAM** (sobem cinco containers, três bancos e um broker). Nada mais precisa
+estar instalado — Java, Maven e Node rodam dentro das imagens.
+
+> No dia da apresentação, construa as imagens com antecedência: o primeiro
+> `--build` de um clone limpo baixa as dependências de três projetos Maven mais
+> o npm, e a rede da sala pode não ser confiável.
+
+### Subir imagens publicadas, em vez de construir
+
+O workflow **Release** publica as quatro imagens no
+[GHCR](https://github.com/gilmar-filho/hortalicas-feiralivre/pkgs/container/hortalicas-feiralivre%2Fnucleo)
+a cada entrada na `main`, com duas tags: a do **SHA do commit** (imutável) e
+`latest`.
+
+```bash
+cp .env.example .env          # e preencha RABBITMQ_USUARIO e RABBITMQ_SENHA
+docker compose -f compose.prod.yaml --env-file .env up -d --wait
+```
+
+`compose.prod.yaml` **baixa** as imagens em vez de construir, carrega só os
+seeds obrigatórios (sem o usuário de demonstração), não publica a porta do
+painel do RabbitMQ e exige credenciais de broker. Para um deploy reprodutível
+de verdade, fixe `VERSAO=<sha>` no `.env` — `latest` não é imutável.
+
+### Segredos
+
+O `.env` está no `.gitignore` e **nunca** é versionado. O `.env.example` é o
+**contrato**: lista as chaves sem nenhum valor.
+
+As duas obrigatórias usam a forma `${VARIAVEL:?mensagem}` do Compose — subir
+sem elas **falha na hora**, nomeando a variável que falta, em vez de subir com
+`guest/guest` e ninguém perceber.
+
+O job **Build** do CI tem um portão que falha se um `.env` for versionado, se o
+`.env.example` tiver valor preenchido, se aparecer padrão de credencial em
+arquivo versionado, ou se o `compose.prod.yaml` ganhar uma seção `build`.
+
+### A chave de emergência
+
+```bash
+curl -s localhost:8080/api/configuracao
+# {"leituraPelaProjecao":true}
+
+FLAG_LEITURA_PELA_PROJECAO=false docker compose up -d --force-recreate nucleo
+```
+
+Com a flag em `false`, a tela de pedidos volta a compor no navegador — o
+caminho de antes do D6, que não depende do broker nem da projeção. O valor vem
+do **servidor**, não do build do frontend: uma flag compilada no JavaScript
+exigiria rebuild e deploy novo para ser virada, que é o que não se tem no
+momento em que ela é necessária.
+
+### Roteiro do caos
+
+Sete falhas injetadas, uma por vez, cada uma imprimindo **o que esperar antes
+de agir**:
+
+```bash
+docker compose up -d --wait
+./scripts/caos.sh            # lista os cenários
+./scripts/caos.sh c2         # a Produção cai: o circuito abre
+./scripts/caos.sh todos
+```
+
+| # | Falha | Padrão que responde |
+| :-- | :--- | :--- |
+| C1 | o broker cai | outbox transacional (D4/D6) |
+| C2 | a Produção cai | circuit breaker (D7) |
+| C3 | a Produção congela | timeout (D7) |
+| C4 | a projeção corrompe | replay da fita (D6) |
+| C5 | investigar um pedido | id de correlação (D7) |
+| C6 | projeção atrasada, sem tempo de investigar | feature flag (D8) |
+| C7 | um passo da transação falha | compensação da SAGA (D5) |
+
+👉 [Roteiro do caos, cenário por cenário](docs/roteiro-do-caos.md) ·
+[ADR-0013](docs/adr/0013-entrega-por-imagem-versionada-e-roteiro-do-caos.md)
+
+> ⚠️ **A autenticação não está em ordem.** A senha é guardada e comparada em
+> texto puro (`WHERE email=? AND senha=?`). O D8 consertou dois vazamentos
+> (o usuário semeado com senha padrão e a API que devolvia a senha num
+> `SELECT *`), e isso **não** conserta o armazenamento. Está declarado no
+> ADR-0013 para que ninguém conclua o contrário.
 
 ## 🗄️ Banco de dados local
 
