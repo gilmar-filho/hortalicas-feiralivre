@@ -1,0 +1,31 @@
+# Java / Maven
+**/target/
+*.class
+
+# Banco SQLite local e arquivos auxiliares
+**/data/*.db
+**/data/*.db-*
+*.sqlite
+*.sqlite3
+
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Variáveis de ambiente e segredos locais
+.env
+.env.*
+!.env.example
+
+# IDEs e sistema operacional
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Logs e arquivos temporários
+*.log
+*.tmp
+*.temp
