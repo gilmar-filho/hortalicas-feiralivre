@@ -101,6 +101,30 @@ public class ProdutoHttpIntegrationTest {
         assertEquals(7, db.queryForObject("SELECT quantidade_disponivel FROM lote WHERE id = ?", Integer.class, lote));
     }
 
+    /**
+     * O produtoId da URL passou a ser LIGADO e conferido. Antes ele era
+     * ignorado, e PUT /produtos/5/lotes/99 atualizava o lote 99 mesmo que ele
+     * fosse do produto 2 -- a URL afirmava uma coisa, o efeito era outra, e
+     * nenhum erro aparecia. O teste prende isso pelos dois lados: o lote do
+     * vizinho e recusado E nao e alterado.
+     */
+    @Test
+    public void atualizarLoteDeOutroProdutoDeveSerRecusado() {
+        long dono = TestData.produto(db, TestData.id(), "Quiabo (dono)", 5.00);
+        long vizinho = TestData.produto(db, TestData.id(), "Jilo (vizinho)", 5.00);
+        String validade = TestData.hoje().plusDays(9).toString();
+        long loteDoVizinho = ((Number) restTemplate.postForEntity("/api/produtos/" + vizinho + "/lotes",
+            Map.of("dataValidade", validade, "quantidadeEstoque", 10), Map.class).getBody().get("id")).longValue();
+
+        ResponseEntity<Map> resposta = restTemplate.exchange(
+            "/api/produtos/" + dono + "/lotes/" + loteDoVizinho, HttpMethod.PUT,
+            new HttpEntity<>(Map.of("dataValidade", validade, "quantidadeEstoque", 1)), Map.class);
+
+        assertEquals(HttpStatus.NOT_FOUND, resposta.getStatusCode());
+        assertEquals(10, db.queryForObject("SELECT quantidade_disponivel FROM lote WHERE id = ?", Integer.class, loteDoVizinho),
+            "o lote do vizinho nao pode ter sido tocado");
+    }
+
     @Test
     public void catalogoPorHttpDeveTrazerProdutoSemLoteValidoComCamposNulos() {
         long vendedor = TestData.id();
